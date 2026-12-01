@@ -1491,7 +1491,7 @@ const STORAGE_KEYS = {
 const WEEKDAY_JP = ['日','月','火','水','木','金','土'];
 const MIN_PER_DAY = 24 * 60;
 const FRACTION = (h, m) => (h * 60 + m) / MIN_PER_DAY;
-const APP_VERSION = 'v2026.12.01-b';
+const APP_VERSION = 'v2026.12.01-d';
 const CAP_30MIN = 30 / MIN_PER_DAY;
 
 /* ================================================== State ================================================== */
@@ -2739,53 +2739,116 @@ async function diagnoseScheduleFolders() {
   const now = new Date();
   const thisMonth = ymKey(now.getFullYear(), now.getMonth() + 1);
   parts.push(`<strong>アプリが探しているファイル名</strong>: <code>month_${thisMonth}.json</code>`);
+  parts.push(`<br><strong>アプリが見るフォルダ</strong>: <code>時間外勤務 / schedules</code>`);
+
+  // Helper to render a file list with ✓ for matches
+  const renderFiles = (files, folderName) => {
+    if (!files.length) {
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">(空です)</span>`);
+      return;
+    }
+    parts.push(`<br>&nbsp;&nbsp;中身 (${files.length}件):`);
+    for (const f of files) {
+      const isMatch = f.name === `month_${thisMonth}.json`;
+      const mark = isMatch ? '<span style="color:#0a7;">✓</span>' : '•';
+      const typeStr = f.mimeType === 'application/vnd.google-apps.folder'
+        ? '<span style="color:#06c;">📁 フォルダ</span>'
+        : `<span style="color:var(--ink-mute);">${f.mimeType}</span>`;
+      parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;${mark} <code>${f.name}</code> <span style="font-size:11px;">(${typeStr})</span>`);
+    }
+  };
 
   if (!isAuthed()) {
     parts.push('<br><span style="color:#c33;">✗ Google にサインインしていません</span>');
   } else {
-    // Shared folder
-    if (state.settings.sharedScheduleFolderId) {
-      parts.push(`<br><br><strong>共有フォルダ</strong>: ${state.settings.sharedScheduleFolderName || '(名前不明)'}`);
-      try {
-        const files = await listFolderContents(state.settings.sharedScheduleFolderId);
-        if (files.length === 0) {
-          parts.push('<br>&nbsp;&nbsp;<span style="color:#c33;">(空です)</span>');
-        } else {
-          parts.push('<br>&nbsp;&nbsp;中身:');
-          for (const f of files) {
-            const isMatch = f.name === `month_${thisMonth}.json`;
-            const mark = isMatch ? '<span style="color:#0a7;">✓</span>' : '•';
-            parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;${mark} <code>${f.name}</code> <span style="color:var(--ink-mute);font-size:11px;">(${f.mimeType})</span>`);
-          }
-        }
-      } catch (e) {
-        parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
-      }
-    } else {
-      parts.push('<br><br><strong>共有フォルダ</strong>: 未設定');
-    }
-
-    // Own schedules folder
-    parts.push(`<br><br><strong>自分の Drive の schedules フォルダ</strong>`);
+    // 0. 同名フォルダの重複チェック(最重要)
+    parts.push(`<br><br><strong>⓪ 同名フォルダの重複チェック</strong>`);
     try {
-      const subfolderId = await ensureScheduleSubfolder();
-      const files = await listFolderContents(subfolderId);
-      if (files.length === 0) {
-        parts.push('<br>&nbsp;&nbsp;<span style="color:#c33;">(空です)</span>');
+      const allParents = await findAllFoldersByName(FOLDER_NAME);
+      if (allParents.length > 1) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">⚠ <code>${FOLDER_NAME}</code> フォルダが ${allParents.length} 個あります!</span>`);
+        for (const p of allParents) {
+          const isCached = p.id === state.cache.folderId;
+          const mark = isCached ? '<span style="color:#e80;">← アプリが使用中</span>' : '';
+          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;• ID:<code>${p.id.substring(0,16)}…</code> ${mark}`);
+        }
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:var(--ink-mute);font-size:11px;">→ 下の「フォルダキャッシュをクリア」で正しいフォルダを再検索できます</span>`);
       } else {
-        parts.push('<br>&nbsp;&nbsp;中身:');
-        for (const f of files) {
-          const isMatch = f.name === `month_${thisMonth}.json`;
-          const mark = isMatch ? '<span style="color:#0a7;">✓</span>' : '•';
-          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;${mark} <code>${f.name}</code> <span style="color:var(--ink-mute);font-size:11px;">(${f.mimeType})</span>`);
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#0a7;">✓ <code>${FOLDER_NAME}</code> フォルダは1個のみ</span>`);
+      }
+      // Also check for duplicate schedules subfolders inside the parent
+      if (allParents.length >= 1) {
+        for (const p of allParents) {
+          const subs = await findAllFoldersByName(SCHEDULE_SUBFOLDER, p.id);
+          if (subs.length > 1) {
+            parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">⚠ <code>${p.name}</code> 内に <code>${SCHEDULE_SUBFOLDER}</code> が ${subs.length} 個あります!</span>`);
+            for (const s of subs) {
+              const isCached = s.id === _scheduleFolderIdCache;
+              const mark = isCached ? '<span style="color:#e80;">← アプリが使用中</span>' : '';
+              parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;• ID:<code>${s.id.substring(0,16)}…</code> ${mark}`);
+            }
+          }
         }
       }
     } catch (e) {
       parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
     }
 
-    // Clear cache suggestion
-    parts.push(`<br><br><span style="color:var(--ink-mute);font-size:11px;">ヒント: ファイル名が <code>month_${thisMonth}.json</code> と完全一致していることを確認してください。<br>拡張子が隠れている場合(Windows)、実際は <code>month_${thisMonth}.json.txt</code> になっていることがあります。</span>`);
+    // 1. 親の 時間外勤務 フォルダの中身をリスト(どこに何があるか全部見えるように)
+    parts.push(`<br><br><strong>① アプリが使っている 時間外勤務 フォルダの中身</strong>`);
+    try {
+      const parentId = await ensureFolder();
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:var(--ink-mute);font-size:11px;">ID: <code>${parentId.substring(0,16)}…</code></span>`);
+      const files = await listFolderContents(parentId);
+      // Highlight schedule-related entries
+      const scheduleFolders = files.filter(f =>
+        f.mimeType === 'application/vnd.google-apps.folder' &&
+        f.name.toLowerCase().includes('sched')
+      );
+      const monthJsonFiles = files.filter(f =>
+        f.name.match(/^month_\d{4}-\d{2}/i)
+      );
+      if (monthJsonFiles.length > 0) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#e80;">⚠ 月次JSONが親フォルダ直下にあります(schedulesサブフォルダに移動してください):</span>`);
+        for (const f of monthJsonFiles) {
+          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;⚠ <code>${f.name}</code>`);
+        }
+      }
+      if (scheduleFolders.length > 1) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#e80;">⚠ schedules 風のフォルダが複数あります(綴り違いの可能性):</span>`);
+        for (const f of scheduleFolders) {
+          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;📁 <code>${f.name}</code>`);
+        }
+      }
+      renderFiles(files, '時間外勤務');
+    } catch (e) {
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+    }
+
+    // 2. Shared folder (if set)
+    if (state.settings.sharedScheduleFolderId) {
+      parts.push(`<br><br><strong>② 共有フォルダ</strong>: ${state.settings.sharedScheduleFolderName || '(名前不明)'}`);
+      try {
+        const files = await listFolderContents(state.settings.sharedScheduleFolderId);
+        renderFiles(files, '共有');
+      } catch (e) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+      }
+    } else {
+      parts.push('<br><br><strong>② 共有フォルダ</strong>: 未設定');
+    }
+
+    // 3. Own schedules subfolder (what the app actually reads from)
+    parts.push(`<br><br><strong>③ 自分の 時間外勤務 / schedules フォルダ</strong> (アプリが実際に見る場所)`);
+    try {
+      const subfolderId = await ensureScheduleSubfolder();
+      const files = await listFolderContents(subfolderId);
+      renderFiles(files, 'schedules');
+    } catch (e) {
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+    }
+
+    parts.push(`<br><br><span style="color:var(--ink-mute);font-size:11px;">ファイルが別の場所にある場合は、Drive上で <code>時間外勤務/schedules/</code> フォルダに移動してください。</span>`);
   }
 
   showModal(`
@@ -2793,14 +2856,24 @@ async function diagnoseScheduleFolders() {
     <div style="font-size:13px;line-height:1.8;padding:12px;background:var(--paper-soft);border-radius:4px;max-height:60vh;overflow-y:auto;">
       ${parts.join('')}
     </div>
-    <div class="modal-actions" style="margin-top:14px;">
+    <div class="modal-actions" style="margin-top:14px;flex-direction:column;gap:6px;">
       <button class="btn" data-modal-close>閉じる</button>
-      <button class="btn outline" id="clear-schedule-cache">キャッシュクリア</button>
+      <button class="btn outline" id="clear-schedule-cache">スケジュールキャッシュクリア</button>
+      <button class="btn outline" id="clear-folder-cache" style="color:var(--terracotta);border-color:var(--terracotta);">フォルダキャッシュをクリア(重複フォルダがある場合)</button>
     </div>
   `);
   document.getElementById('clear-schedule-cache').addEventListener('click', () => {
     state.scheduleCache = {};
     toast('スケジュールキャッシュをクリアしました', 'success');
+    closeModal();
+  });
+  document.getElementById('clear-folder-cache').addEventListener('click', () => {
+    // Clear both the persistent cache (folderId) and the in-memory scheduleFolder cache
+    state.cache.folderId = null;
+    _scheduleFolderIdCache = null;
+    state.scheduleCache = {};
+    saveCache();
+    toast('フォルダキャッシュをクリアしました。再度診断してください', 'success');
     closeModal();
   });
 }
@@ -2880,6 +2953,16 @@ async function listFolderContents(folderId) {
   const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
   const r = await gApi('GET',
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size)&pageSize=200`);
+  return r.files || [];
+}
+
+// Find ALL folders (not just one) with a given name, optionally scoped to a parent.
+// Used by diagnostics to detect duplicate-name folders (Drive allows them).
+async function findAllFoldersByName(name, parentId = null) {
+  let q = `name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  if (parentId) q += ` and '${parentId}' in parents`;
+  const r = await gApi('GET',
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,parents)&pageSize=50`);
   return r.files || [];
 }
 
