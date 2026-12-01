@@ -1394,6 +1394,7 @@
         <div class="btn-row">
           <button class="btn outline" data-action="pick-shared-folder">📁 共有フォルダを選択</button>
           <button class="btn outline" data-action="clear-shared-folder">解除</button>
+          <button class="btn outline" data-action="diagnose-schedule">🔍 勤務表診断</button>
         </div>
       </div>
 
@@ -1490,7 +1491,7 @@ const STORAGE_KEYS = {
 const WEEKDAY_JP = ['日','月','火','水','木','金','土'];
 const MIN_PER_DAY = 24 * 60;
 const FRACTION = (h, m) => (h * 60 + m) / MIN_PER_DAY;
-const APP_VERSION = 'v2026.12.01-a';
+const APP_VERSION = 'v2026.12.01-b';
 const CAP_30MIN = 30 / MIN_PER_DAY;
 
 /* ================================================== State ================================================== */
@@ -2730,6 +2731,80 @@ async function pickSharedScheduleFolder() {
   }
 }
 
+// Show what's in the user's own schedules folder AND the shared folder (if set).
+// Helps the user see if their uploaded file name matches what the app looks for.
+async function diagnoseScheduleFolders() {
+  showModal('<h3>診断中...</h3><p><span class="spinner"></span> Drive のフォルダを調べています...</p>');
+  const parts = [];
+  const now = new Date();
+  const thisMonth = ymKey(now.getFullYear(), now.getMonth() + 1);
+  parts.push(`<strong>アプリが探しているファイル名</strong>: <code>month_${thisMonth}.json</code>`);
+
+  if (!isAuthed()) {
+    parts.push('<br><span style="color:#c33;">✗ Google にサインインしていません</span>');
+  } else {
+    // Shared folder
+    if (state.settings.sharedScheduleFolderId) {
+      parts.push(`<br><br><strong>共有フォルダ</strong>: ${state.settings.sharedScheduleFolderName || '(名前不明)'}`);
+      try {
+        const files = await listFolderContents(state.settings.sharedScheduleFolderId);
+        if (files.length === 0) {
+          parts.push('<br>&nbsp;&nbsp;<span style="color:#c33;">(空です)</span>');
+        } else {
+          parts.push('<br>&nbsp;&nbsp;中身:');
+          for (const f of files) {
+            const isMatch = f.name === `month_${thisMonth}.json`;
+            const mark = isMatch ? '<span style="color:#0a7;">✓</span>' : '•';
+            parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;${mark} <code>${f.name}</code> <span style="color:var(--ink-mute);font-size:11px;">(${f.mimeType})</span>`);
+          }
+        }
+      } catch (e) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+      }
+    } else {
+      parts.push('<br><br><strong>共有フォルダ</strong>: 未設定');
+    }
+
+    // Own schedules folder
+    parts.push(`<br><br><strong>自分の Drive の schedules フォルダ</strong>`);
+    try {
+      const subfolderId = await ensureScheduleSubfolder();
+      const files = await listFolderContents(subfolderId);
+      if (files.length === 0) {
+        parts.push('<br>&nbsp;&nbsp;<span style="color:#c33;">(空です)</span>');
+      } else {
+        parts.push('<br>&nbsp;&nbsp;中身:');
+        for (const f of files) {
+          const isMatch = f.name === `month_${thisMonth}.json`;
+          const mark = isMatch ? '<span style="color:#0a7;">✓</span>' : '•';
+          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;${mark} <code>${f.name}</code> <span style="color:var(--ink-mute);font-size:11px;">(${f.mimeType})</span>`);
+        }
+      }
+    } catch (e) {
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+    }
+
+    // Clear cache suggestion
+    parts.push(`<br><br><span style="color:var(--ink-mute);font-size:11px;">ヒント: ファイル名が <code>month_${thisMonth}.json</code> と完全一致していることを確認してください。<br>拡張子が隠れている場合(Windows)、実際は <code>month_${thisMonth}.json.txt</code> になっていることがあります。</span>`);
+  }
+
+  showModal(`
+    <h3>🔍 勤務表診断</h3>
+    <div style="font-size:13px;line-height:1.8;padding:12px;background:var(--paper-soft);border-radius:4px;max-height:60vh;overflow-y:auto;">
+      ${parts.join('')}
+    </div>
+    <div class="modal-actions" style="margin-top:14px;">
+      <button class="btn" data-modal-close>閉じる</button>
+      <button class="btn outline" id="clear-schedule-cache">キャッシュクリア</button>
+    </div>
+  `);
+  document.getElementById('clear-schedule-cache').addEventListener('click', () => {
+    state.scheduleCache = {};
+    toast('スケジュールキャッシュをクリアしました', 'success');
+    closeModal();
+  });
+}
+
 function clearSharedScheduleFolder() {
   state.settings.sharedScheduleFolderId = null;
   state.settings.sharedScheduleFolderName = null;
@@ -2799,6 +2874,15 @@ async function findScheduleFileId(subfolderId, fileName) {
   return r.files?.[0]?.id || null;
 }
 
+// List all non-trashed files in a folder. Used by diagnostics to see what files
+// actually exist (in case the user uploaded under a slightly different name).
+async function listFolderContents(folderId) {
+  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const r = await gApi('GET',
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size)&pageSize=200`);
+  return r.files || [];
+}
+
 // Fetch monthly schedule JSON from Google Drive.
 // Search order:
 //   1. Shared folder (if user has picked one via Picker) — this is where 前川 uploads
@@ -2810,9 +2894,11 @@ async function fetchSchedule(year, month) {
   if (state.scheduleCache[key]) return state.scheduleCache[key];
   if (!isAuthed()) throw new Error('勤務表取得にはGoogleサインインが必要です');
   const fileName = `month_${key}.json`;
+  const searchedLocations = [];  // For richer error message
 
   // Try shared folder first (if configured via Picker)
   if (state.settings.sharedScheduleFolderId) {
+    searchedLocations.push(`共有フォルダ (${state.settings.sharedScheduleFolderName || 'ID:' + state.settings.sharedScheduleFolderId.substring(0,10)})`);
     try {
       const fileId = await findScheduleFileId(state.settings.sharedScheduleFolderId, fileName);
       if (fileId) {
@@ -2827,9 +2913,23 @@ async function fetchSchedule(year, month) {
   }
 
   // Fall back to own Drive's schedules subfolder
+  searchedLocations.push('自分の Drive の 時間外勤務/schedules');
   const subfolderId = await ensureScheduleSubfolder();
   const fileId = await findScheduleFileId(subfolderId, fileName);
-  if (!fileId) throw new Error(`勤務表が見つかりません: ${fileName}`);
+  if (!fileId) {
+    // Enrich the error with a listing of what IS in the fallback folder,
+    // so the user can see if the file was uploaded with a slightly wrong name
+    let foundNames = '';
+    try {
+      const files = await listFolderContents(subfolderId);
+      if (files.length === 0) {
+        foundNames = ' (フォルダは空です)';
+      } else {
+        foundNames = '\nフォルダ内のファイル: ' + files.map(f => f.name).join(', ');
+      }
+    } catch {}
+    throw new Error(`勤務表が見つかりません: ${fileName}\n検索場所: ${searchedLocations.join(', ')}${foundNames}`);
+  }
   const res = await gApi('GET', `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, null, true, { raw: true });
   const data = typeof res === 'string' ? JSON.parse(res) : res;
   state.scheduleCache[key] = data;
@@ -5643,6 +5743,7 @@ function bindEvents() {
       case 'goto-settings':       showView('settings'); break;
       case 'pick-shared-folder':  pickSharedScheduleFolder(); break;
       case 'clear-shared-folder': clearSharedScheduleFolder(); break;
+      case 'diagnose-schedule':   diagnoseScheduleFolders(); break;
       case 'run-diagnostics':     runDiagnostics(); break;
       case 'signout':             signOut(); break;
       case 'save-client-id':      handleSaveClientId(); break;
