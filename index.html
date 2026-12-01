@@ -1384,31 +1384,21 @@
     </div>
 
     <div class="card">
-      <h2 class="section-title">勤務表の保存場所</h2>
+      <h2 class="section-title">勤務表の取得</h2>
       <p class="ink-soft" style="font-size:13px;line-height:1.7;margin-bottom:12px;">
-        勤務表 JSON は Google Drive の <code>時間外勤務 / schedules</code> フォルダに保存されます。各月のファイル名は <code>month_YYYY-MM.json</code>。
+        勤務表は、前川さんが管理する private GitHub リポジトリ(<code>schedule-storage</code>)から Cloudflare Worker 経由で取得されます。各月のファイル名は <code>month_YYYY-MM.json</code>。
       </p>
 
       <div style="margin:14px 0;padding:10px 12px;background:var(--paper-soft);border-radius:4px;">
-        <p id="shared-folder-status" style="font-size:12px;line-height:1.6;margin:0 0 10px 0;">共有フォルダ未設定</p>
+        <p id="schedule-source-status" style="font-size:12px;line-height:1.6;margin:0 0 10px 0;">勤務表ソース: Worker 経由 (GitHub private repo)</p>
         <div class="btn-row">
-          <button class="btn outline" data-action="pick-shared-folder">📁 共有フォルダを選択</button>
-          <button class="btn outline" data-action="clear-shared-folder">解除</button>
-          <button class="btn outline" data-action="diagnose-schedule">🔍 勤務表診断</button>
+          <button class="btn outline" data-action="test-schedule-fetch">🔍 今月の取得テスト</button>
+          <button class="btn outline" data-action="clear-schedule-cache">キャッシュクリア</button>
         </div>
       </div>
 
-      <div class="field" style="margin-top:14px;">
-        <label>Picker API キー (共有フォルダ機能を使う場合)</label>
-        <input type="text" id="picker-api-key-input" placeholder="AIzaSy...">
-        <p class="ink-mute" style="font-size:11px;margin-top:6px;line-height:1.5;">
-          共有フォルダを使うには、Google Cloud Console で API キーを作成し、<strong>HTTP リファラー制限</strong> を <code>https://gateofzen.github.io/*</code> に設定、<strong>Picker API</strong> を許可してください。<br>
-          各医師が同じキーを設定することで、前川さんが共有した勤務表フォルダを参照できるようになります。
-        </p>
-      </div>
-
       <p class="ink-soft" style="font-size:12px;line-height:1.6;margin-top:14px;">
-        <strong>運用フロー</strong>: 前川さんが自分の Drive に勤務表 JSON をアップロード(または上書き)し、<code>schedules</code> フォルダを他の医師に共有。各医師は上の「共有フォルダを選択」で前川さんの共有フォルダを初回に選ぶだけで、以後は毎月の更新が自動反映されます。
+        <strong>運用フロー</strong>: 前川さんが新しい月の勤務表 JSON を <code>schedule-storage</code> リポジトリに push するだけで、全医師のアプリに自動反映されます。他の医師の設定は不要です。
       </p>
     </div>
 
@@ -1491,7 +1481,7 @@ const STORAGE_KEYS = {
 const WEEKDAY_JP = ['日','月','火','水','木','金','土'];
 const MIN_PER_DAY = 24 * 60;
 const FRACTION = (h, m) => (h * 60 + m) / MIN_PER_DAY;
-const APP_VERSION = 'v2026.12.01-e';
+const APP_VERSION = 'v2026.12.01-f';
 const CAP_30MIN = 30 / MIN_PER_DAY;
 
 /* ================================================== State ================================================== */
@@ -1744,6 +1734,60 @@ async function runDiagnostics() {
 
 // Fire-and-forget ping to the Worker. Called on app startup to keep the Worker
 // warm and confirm reachability. Errors are silently logged to console.
+// Diagnostic: fetch the current month's schedule via the Worker and show the result.
+// Useful for verifying the GitHub proxy setup works end-to-end.
+async function testScheduleFetch() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const key = ymKey(y, m);
+  showModal(`<h3>勤務表取得テスト</h3><p><span class="spinner"></span> ${key} の勤務表を Worker 経由で取得中...</p>`);
+  // Bypass cache for a true live test
+  delete state.scheduleCache[key];
+  try {
+    const data = await fetchSchedule(y, m);
+    // Show summary
+    const days = data?.days ? Object.keys(data.days).length : 0;
+    const doctors = data?.days && Object.keys(data.days).length
+      ? Object.keys(Object.values(data.days)[0] || {})
+      : [];
+    const myShifts = state.currentDoctor && data?.days
+      ? Object.values(data.days).filter(d => d?.[state.currentDoctor]).length
+      : null;
+    showModal(`
+      <h3>✓ 取得成功</h3>
+      <div style="font-size:13px;line-height:1.8;padding:12px;background:var(--paper-soft);border-radius:4px;">
+        <strong>月</strong>: ${key}<br>
+        <strong>日数</strong>: ${days} 日分<br>
+        <strong>医師数</strong>: ${doctors.length} 名<br>
+        ${state.currentDoctor ? `<strong>${state.currentDoctor} さんの勤務日</strong>: ${myShifts} 日<br>` : ''}
+        <strong>医師リスト</strong>: ${doctors.join(', ') || '(なし)'}
+      </div>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button class="btn" data-modal-close>閉じる</button>
+      </div>
+    `);
+  } catch (e) {
+    console.error('schedule fetch error:', e);
+    showModal(`
+      <h3>✗ 取得失敗</h3>
+      <div style="font-size:13px;line-height:1.8;padding:12px;background:#fee;border-radius:4px;color:#c33;">
+        ${e.message.replace(/\n/g, '<br>')}
+      </div>
+      <p style="margin-top:12px;font-size:12px;color:var(--ink-mute);line-height:1.6;">
+        確認項目:<br>
+        • Worker URL が正しく設定されているか<br>
+        • Worker に GITHUB_TOKEN と GITHUB_REPO 環境変数が設定されているか<br>
+        • <code>${window.location.origin.replace('https://', '')}</code> が Worker の ALLOWED_ORIGINS に含まれているか<br>
+        • リポジトリに <code>month_${key}.json</code> が存在するか
+      </p>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button class="btn" data-modal-close>閉じる</button>
+      </div>
+    `);
+  }
+}
+
 async function pingWorker() {
   const url = state.settings.workerUrl;
   if (!url) return;
@@ -2999,49 +3043,31 @@ async function findAllFoldersByName(name, parentId = null) {
 //      the monthly schedules, so other doctors get them automatically
 //   2. Own Drive at <時間外勤務>/schedules/month_YYYY-MM.json — fallback for standalone use
 // Requires authentication.
+// Fetch monthly schedule JSON via the Cloudflare Worker.
+// The Worker holds a GitHub Personal Access Token (PAT) with read-only access
+// to the private schedule-storage repo, and returns the raw JSON content.
+// No Google Drive dependency — avoids the drive.file scope limitation that
+// prevented the app from seeing files uploaded through the Drive web UI.
 async function fetchSchedule(year, month) {
   const key = ymKey(year, month);
   if (state.scheduleCache[key]) return state.scheduleCache[key];
-  if (!isAuthed()) throw new Error('勤務表取得にはGoogleサインインが必要です');
-  const fileName = `month_${key}.json`;
-  const searchedLocations = [];  // For richer error message
-
-  // Try shared folder first (if configured via Picker)
-  if (state.settings.sharedScheduleFolderId) {
-    searchedLocations.push(`共有フォルダ (${state.settings.sharedScheduleFolderName || 'ID:' + state.settings.sharedScheduleFolderId.substring(0,10)})`);
-    try {
-      const fileId = await findScheduleFileId(state.settings.sharedScheduleFolderId, fileName);
-      if (fileId) {
-        const res = await gApi('GET', `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, null, true, { raw: true });
-        const data = typeof res === 'string' ? JSON.parse(res) : res;
-        state.scheduleCache[key] = data;
-        return data;
-      }
-    } catch (e) {
-      console.warn(`[fetchSchedule] shared folder lookup failed (will fall back to own Drive):`, e);
+  const workerUrl = (state.settings.workerUrl || DEFAULT_WORKER_URL || '').replace(/\/$/, '');
+  if (!workerUrl) {
+    throw new Error('Worker URL が未設定です(設定タブで入力してください)');
+  }
+  const res = await fetch(`${workerUrl}/schedule?month=${encodeURIComponent(key)}`, {
+    method: 'GET',
+    // No credentials — Worker uses its own stored PAT to talk to GitHub
+    mode: 'cors',
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    if (res.status === 404) {
+      throw new Error(`勤務表が見つかりません: month_${key}.json (まだ GitHub に push されていない可能性)`);
     }
+    throw new Error(`勤務表取得失敗 (${res.status}): ${txt.slice(0, 200)}`);
   }
-
-  // Fall back to own Drive's schedules subfolder
-  searchedLocations.push('自分の Drive の 時間外勤務/schedules');
-  const subfolderId = await ensureScheduleSubfolder();
-  const fileId = await findScheduleFileId(subfolderId, fileName);
-  if (!fileId) {
-    // Enrich the error with a listing of what IS in the fallback folder,
-    // so the user can see if the file was uploaded with a slightly wrong name
-    let foundNames = '';
-    try {
-      const files = await listFolderContents(subfolderId);
-      if (files.length === 0) {
-        foundNames = ' (フォルダは空です)';
-      } else {
-        foundNames = '\nフォルダ内のファイル: ' + files.map(f => f.name).join(', ');
-      }
-    } catch {}
-    throw new Error(`勤務表が見つかりません: ${fileName}\n検索場所: ${searchedLocations.join(', ')}${foundNames}`);
-  }
-  const res = await gApi('GET', `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, null, true, { raw: true });
-  const data = typeof res === 'string' ? JSON.parse(res) : res;
+  const data = await res.json();
   state.scheduleCache[key] = data;
   return data;
 }
@@ -5851,9 +5877,17 @@ function bindEvents() {
       case 'resync-all':          resyncAll().catch(err => toast(err.message, 'error')); break;
       case 'signin':              startSignIn(); break;
       case 'goto-settings':       showView('settings'); break;
-      case 'pick-shared-folder':  pickSharedScheduleFolder(); break;
-      case 'clear-shared-folder': clearSharedScheduleFolder(); break;
-      case 'diagnose-schedule':   diagnoseScheduleFolders(); break;
+      case 'test-schedule-fetch': testScheduleFetch(); break;
+      case 'clear-schedule-cache': {
+        state.scheduleCache = {};
+        toast('勤務表キャッシュをクリアしました', 'success');
+        break;
+      }
+      // Legacy Picker-based actions (no longer used, kept as no-ops in case any HTML
+      // somewhere still references them)
+      case 'pick-shared-folder':
+      case 'clear-shared-folder':
+      case 'diagnose-schedule':   toast('この機能は廃止されました。「今月の取得テスト」を使用してください', ''); break;
       case 'run-diagnostics':     runDiagnostics(); break;
       case 'signout':             signOut(); break;
       case 'save-client-id':      handleSaveClientId(); break;
