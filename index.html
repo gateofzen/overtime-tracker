@@ -1490,7 +1490,7 @@ const STORAGE_KEYS = {
 const WEEKDAY_JP = ['日','月','火','水','木','金','土'];
 const MIN_PER_DAY = 24 * 60;
 const FRACTION = (h, m) => (h * 60 + m) / MIN_PER_DAY;
-const APP_VERSION = 'v2026.11.11-c';
+const APP_VERSION = 'v2026.12.01-a';
 const CAP_30MIN = 30 / MIN_PER_DAY;
 
 /* ================================================== State ================================================== */
@@ -2789,11 +2789,13 @@ async function ensureScheduleSubfolder() {
 }
 
 async function findScheduleFileId(subfolderId, fileName) {
+  // Don't filter by mimeType: when a .json file is uploaded via the Drive web UI,
+  // it may be stored as text/plain or application/octet-stream depending on the
+  // browser. We trust the filename and let JSON parsing catch malformed files.
   const q = encodeURIComponent(
-    `name='${fileName}' and '${subfolderId}' in parents ` +
-    `and mimeType='application/json' and trashed=false`
+    `name='${fileName}' and '${subfolderId}' in parents and trashed=false`
   );
-  const r = await gApi('GET', `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+  const r = await gApi('GET', `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)`);
   return r.files?.[0]?.id || null;
 }
 
