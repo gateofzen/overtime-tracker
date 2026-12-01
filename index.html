@@ -1491,7 +1491,7 @@ const STORAGE_KEYS = {
 const WEEKDAY_JP = ['日','月','火','水','木','金','土'];
 const MIN_PER_DAY = 24 * 60;
 const FRACTION = (h, m) => (h * 60 + m) / MIN_PER_DAY;
-const APP_VERSION = 'v2026.12.01-d';
+const APP_VERSION = 'v2026.12.01-e';
 const CAP_30MIN = 30 / MIN_PER_DAY;
 
 /* ================================================== State ================================================== */
@@ -2828,6 +2828,7 @@ async function diagnoseScheduleFolders() {
     // 2. Shared folder (if set)
     if (state.settings.sharedScheduleFolderId) {
       parts.push(`<br><br><strong>② 共有フォルダ</strong>: ${state.settings.sharedScheduleFolderName || '(名前不明)'}`);
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:var(--ink-mute);font-size:11px;">完全ID: <code>${state.settings.sharedScheduleFolderId}</code></span>`);
       try {
         const files = await listFolderContents(state.settings.sharedScheduleFolderId);
         renderFiles(files, '共有');
@@ -2840,15 +2841,41 @@ async function diagnoseScheduleFolders() {
 
     // 3. Own schedules subfolder (what the app actually reads from)
     parts.push(`<br><br><strong>③ 自分の 時間外勤務 / schedules フォルダ</strong> (アプリが実際に見る場所)`);
+    let ownSchedFolderId = null;
     try {
-      const subfolderId = await ensureScheduleSubfolder();
-      const files = await listFolderContents(subfolderId);
+      ownSchedFolderId = await ensureScheduleSubfolder();
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:var(--ink-mute);font-size:11px;">完全ID: <code>${ownSchedFolderId}</code></span>`);
+      const files = await listFolderContents(ownSchedFolderId);
       renderFiles(files, 'schedules');
     } catch (e) {
       parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
     }
 
-    parts.push(`<br><br><span style="color:var(--ink-mute);font-size:11px;">ファイルが別の場所にある場合は、Drive上で <code>時間外勤務/schedules/</code> フォルダに移動してください。</span>`);
+    // 4. Global search for month files the app CAN see
+    parts.push(`<br><br><strong>④ Drive全体のアプリ可視 month_* ファイル</strong>`);
+    try {
+      const q = encodeURIComponent(`name contains 'month_' and trashed=false`);
+      const r = await gApi('GET',
+        `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,parents)&pageSize=200`);
+      const found = r.files || [];
+      if (found.length === 0) {
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">(0件 — アプリから一切見えない状態)</span>`);
+        parts.push(`<br>&nbsp;&nbsp;<span style="color:var(--ink-mute);font-size:11px;">→ ファイル自体はDriveにあっても、drive.file スコープの制限でアプリから見えない可能性があります。</span>`);
+      } else {
+        parts.push(`<br>&nbsp;&nbsp;${found.length}件発見:`);
+        for (const f of found) {
+          const parentIds = (f.parents || []).join(', ') || '(不明)';
+          const inOwnSched = ownSchedFolderId && f.parents?.includes(ownSchedFolderId);
+          const mark = inOwnSched ? '<span style="color:#0a7;">✓ own-schedules内</span>' : '<span style="color:#e80;">⚠ 別の場所</span>';
+          parts.push(`<br>&nbsp;&nbsp;&nbsp;&nbsp;• <code>${f.name}</code> ${mark}<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;parent: <code>${parentIds}</code>`);
+        }
+      }
+    } catch (e) {
+      parts.push(`<br>&nbsp;&nbsp;<span style="color:#c33;">エラー: ${e.message}</span>`);
+    }
+
+    // 5. If files are invisible: likely scope issue
+    parts.push(`<br><br><span style="color:var(--ink-mute);font-size:11px;">💡 ファイルが Drive UI で見えているのに ④ に表示されない場合、<code>drive.file</code> スコープの制限が原因です。ファイルを右クリック →「情報」→「アプリ」→ アプリ名を追加するか、またはファイルを再アップロードしてください。</span>`);
   }
 
   showModal(`
